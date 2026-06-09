@@ -182,35 +182,40 @@ static inline int16x8_t processALF7x7Row_neon( const Pel* pImg0, const int dista
   processALF_CoeffPair_neon( pImg1 - 2, pImg2 + 2, pImg0 + 3, pImg0 - 3, curr, a4, b4 );
   processALF_CoeffPair_neon( pImg0 + 2, pImg0 - 2, pImg0 + 1, pImg0 - 1, curr, a5, b5 );
 
-  int32x4_t accLo = vmull_lane_s16( vget_low_s16( a0 ), coeff[0], 0 );
-  int32x4_t accHi = vmull_lane_s16( vget_high_s16( a0 ), coeff[1], 0 );
-  accLo = vmlal_lane_s16( accLo, vget_low_s16( b0 ), coeff[0], 1 );
-  accHi = vmlal_lane_s16( accHi, vget_high_s16( b0 ), coeff[1], 1 );
+  // Split accumulator chain to enable more instruction-level parallelism
+  // Group 0: coefficients 0-3 (a0, b0, a1, b1)
+  int32x4_t accLo_0 = vmull_lane_s16( vget_low_s16( a0 ), coeff[0], 0 );
+  int32x4_t accHi_0 = vmull_lane_s16( vget_high_s16( a0 ), coeff[1], 0 );
+  accLo_0 = vmlal_lane_s16( accLo_0, vget_low_s16( b0 ), coeff[0], 1 );
+  accHi_0 = vmlal_lane_s16( accHi_0, vget_high_s16( b0 ), coeff[1], 1 );
+  accLo_0 = vmlal_lane_s16( accLo_0, vget_low_s16( a1 ), coeff[0], 2 );
+  accHi_0 = vmlal_lane_s16( accHi_0, vget_high_s16( a1 ), coeff[1], 2 );
+  accLo_0 = vmlal_lane_s16( accLo_0, vget_low_s16( b1 ), coeff[0], 3 );
+  accHi_0 = vmlal_lane_s16( accHi_0, vget_high_s16( b1 ), coeff[1], 3 );
 
-  accLo = vmlal_lane_s16( accLo, vget_low_s16( a1 ), coeff[0], 2 );
-  accHi = vmlal_lane_s16( accHi, vget_high_s16( a1 ), coeff[1], 2 );
-  accLo = vmlal_lane_s16( accLo, vget_low_s16( b1 ), coeff[0], 3 );
-  accHi = vmlal_lane_s16( accHi, vget_high_s16( b1 ), coeff[1], 3 );
+  // Group 1: coefficients 4-7 (a2, b2, a3, b3)
+  int32x4_t accLo_1 = vmull_lane_s16( vget_low_s16( a2 ), coeff[2], 0 );
+  int32x4_t accHi_1 = vmull_lane_s16( vget_high_s16( a2 ), coeff[3], 0 );
+  accLo_1 = vmlal_lane_s16( accLo_1, vget_low_s16( b2 ), coeff[2], 1 );
+  accHi_1 = vmlal_lane_s16( accHi_1, vget_high_s16( b2 ), coeff[3], 1 );
+  accLo_1 = vmlal_lane_s16( accLo_1, vget_low_s16( a3 ), coeff[2], 2 );
+  accHi_1 = vmlal_lane_s16( accHi_1, vget_high_s16( a3 ), coeff[3], 2 );
+  accLo_1 = vmlal_lane_s16( accLo_1, vget_low_s16( b3 ), coeff[2], 3 );
+  accHi_1 = vmlal_lane_s16( accHi_1, vget_high_s16( b3 ), coeff[3], 3 );
 
-  accLo = vmlal_lane_s16( accLo, vget_low_s16( a2 ), coeff[2], 0 );
-  accHi = vmlal_lane_s16( accHi, vget_high_s16( a2 ), coeff[3], 0 );
-  accLo = vmlal_lane_s16( accLo, vget_low_s16( b2 ), coeff[2], 1 );
-  accHi = vmlal_lane_s16( accHi, vget_high_s16( b2 ), coeff[3], 1 );
+  // Group 2: coefficients 8-11 (a4, b4, a5, b5)
+  int32x4_t accLo_2 = vmull_lane_s16( vget_low_s16( a4 ), coeff[4], 0 );
+  int32x4_t accHi_2 = vmull_lane_s16( vget_high_s16( a4 ), coeff[5], 0 );
+  accLo_2 = vmlal_lane_s16( accLo_2, vget_low_s16( b4 ), coeff[4], 1 );
+  accHi_2 = vmlal_lane_s16( accHi_2, vget_high_s16( b4 ), coeff[5], 1 );
+  accLo_2 = vmlal_lane_s16( accLo_2, vget_low_s16( a5 ), coeff[4], 2 );
+  accHi_2 = vmlal_lane_s16( accHi_2, vget_high_s16( a5 ), coeff[5], 2 );
+  accLo_2 = vmlal_lane_s16( accLo_2, vget_low_s16( b5 ), coeff[4], 3 );
+  accHi_2 = vmlal_lane_s16( accHi_2, vget_high_s16( b5 ), coeff[5], 3 );
 
-  accLo = vmlal_lane_s16( accLo, vget_low_s16( a3 ), coeff[2], 2 );
-  accHi = vmlal_lane_s16( accHi, vget_high_s16( a3 ), coeff[3], 2 );
-  accLo = vmlal_lane_s16( accLo, vget_low_s16( b3 ), coeff[2], 3 );
-  accHi = vmlal_lane_s16( accHi, vget_high_s16( b3 ), coeff[3], 3 );
-
-  accLo = vmlal_lane_s16( accLo, vget_low_s16( a4 ), coeff[4], 0 );
-  accHi = vmlal_lane_s16( accHi, vget_high_s16( a4 ), coeff[5], 0 );
-  accLo = vmlal_lane_s16( accLo, vget_low_s16( b4 ), coeff[4], 1 );
-  accHi = vmlal_lane_s16( accHi, vget_high_s16( b4 ), coeff[5], 1 );
-
-  accLo = vmlal_lane_s16( accLo, vget_low_s16( a5 ), coeff[4], 2 );
-  accHi = vmlal_lane_s16( accHi, vget_high_s16( a5 ), coeff[5], 2 );
-  accLo = vmlal_lane_s16( accLo, vget_low_s16( b5 ), coeff[4], 3 );
-  accHi = vmlal_lane_s16( accHi, vget_high_s16( b5 ), coeff[5], 3 );
+  // Combine accumulators
+  int32x4_t accLo = vaddq_s32( vaddq_s32( accLo_0, accLo_1 ), accLo_2 );
+  int32x4_t accHi = vaddq_s32( vaddq_s32( accHi_0, accHi_1 ), accHi_2 );
 
   int16x8_t acc;
   if( isFoldingRequired && distance >= 0 && distance <= 1 )
