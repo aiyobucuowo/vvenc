@@ -416,7 +416,8 @@ void SAOBlkParam::reset()
 
 
 
-SampleAdaptiveOffset::SampleAdaptiveOffset()
+SampleAdaptiveOffset::SampleAdaptiveOffset( bool enableOpt )
+  : m_enableOpt( enableOpt )
 {
 }
 
@@ -436,7 +437,12 @@ void SampleAdaptiveOffset::init( ChromaFormat format, uint32_t maxCUWidth, uint3
   calcSaoStatisticsEo0 =  calcSaoStatisticsEo0_Core;
   calcSaoStatisticsBo = calcSaoStatisticsBo_Core;
 #if ENABLE_SIMD_OPT_SAO && defined( TARGET_SIMD_X86 )
-  initSampleAdaptiveOffsetX86();
+  if( m_enableOpt )
+    initSampleAdaptiveOffsetX86();
+#endif
+#if ENABLE_SIMD_OPT_SAO && defined( TARGET_SIMD_ARM )
+  if( m_enableOpt )
+    initSampleAdaptiveOffsetARM();
 #endif
 
   //bit-depth related

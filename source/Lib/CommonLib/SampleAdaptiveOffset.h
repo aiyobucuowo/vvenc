@@ -88,7 +88,7 @@ class SampleAdaptiveOffset
 {
 public:
 
-  SampleAdaptiveOffset();
+  SampleAdaptiveOffset( bool enableOpt = true );
   virtual ~SampleAdaptiveOffset();
   void        init            ( ChromaFormat format, uint32_t maxCUWidth, uint32_t maxCUHeight, uint32_t lumaBitShift, uint32_t chromaBitShift );
   static int  getMaxOffsetQVal( const int channelBitDepth) { return (1<<(std::min<int>(channelBitDepth,MAX_SAO_TRUNCATED_BITDEPTH)-5))-1; } //Table 9-32, inclusive
@@ -96,6 +96,7 @@ public:
 protected:
   void deriveLoopFilterBoundaryAvailibility( CodingStructure& cs, const Position& pos, uint8_t& availMask ) const;
 
+public:
   void (*offsetBlock) ( const int     channelBitDepth,
                         const ClpRng& clpRng,
                         int           typeIdx,
@@ -130,6 +131,12 @@ protected:
   void _initSampleAdaptiveOffsetX86();
 #endif
 
+#if defined(TARGET_SIMD_ARM)  && ENABLE_SIMD_OPT_SAO
+  void initSampleAdaptiveOffsetARM();
+  template <ARM_VEXT vext>
+  void _initSampleAdaptiveOffsetARM();
+#endif
+
 protected:
   uint32_t    m_offsetStepLog2[MAX_NUM_COMP]; //offset step
   uint32_t    m_numberOfComponents;
@@ -139,6 +146,7 @@ protected:
 
 private:
   bool m_picSAOEnabled[MAX_NUM_COMP];
+  bool m_enableOpt;
 };
 
 } // namespace vvenc

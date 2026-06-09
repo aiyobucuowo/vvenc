@@ -2337,6 +2337,89 @@ static bool test_AdaptiveLoopFilter()
 }
 #endif // ENABLE_SIMD_OPT_ALF
 
+#if ENABLE_SIMD_OPT_SAO
+#include "CommonLib/SampleAdaptiveOffset.h"
+
+static bool check_offsetBlock( SampleAdaptiveOffset* ref, SampleAdaptiveOffset* opt, unsigned num_cases, int typeIdx )
+{
+  printf( "Testing SampleAdaptiveOffset::offsetBlock typeIdx=%d\n", typeIdx );
+
+  DimensionGenerator rng;
+  InputGenerator<Pel> gen{ 10, /*is_signed=*/false };
+
+  static constexpr int BUF_SIZE = 128;
+  static constexpr int PADDING = 4;
+  static constexpr int BUF_TOTAL = ( BUF_SIZE + 2 * PADDING ) * ( BUF_SIZE + 2 * PADDING );
+
+  std::vector<Pel> srcBuf( BUF_TOTAL );
+  std::vector<Pel> resBuf_ref( BUF_TOTAL );
+  std::vector<Pel> resBuf_opt( BUF_TOTAL );
+  std::vector<int> offset( MAX_NUM_SAO_CLASSES, 0 );
+  std::vector<int8_t> signLineBuf1( BUF_SIZE + 1 );
+  std::vector<int8_t> signLineBuf2( BUF_SIZE + 1 );
+
+  bool passed = true;
+
+  for( unsigned i = 0; i < num_cases; ++i )
+  {
+    int width = rng.get( 8, BUF_SIZE, 8 );
+    int height = rng.get( 8, BUF_SIZE, 8 );
+    ptrdiff_t srcStride = width + 2 * PADDING;
+    ptrdiff_t resStride = srcStride;
+    int startIdx = rng.get( 0, MAX_NUM_SAO_CLASSES - 1 );
+    uint8_t availMask = LeftAvail | RightAvail | AboveAvail | BelowAvail | AboveLeftAvail | AboveRightAvail | BelowLeftAvail | BelowRightAvail;
+
+    std::generate( srcBuf.begin(), srcBuf.end(), gen );
+    std::fill( resBuf_ref.begin(), resBuf_ref.end(), Pel{} );
+    std::fill( resBuf_opt.begin(), resBuf_opt.end(), Pel{} );
+
+    // Generate random offsets
+    for( int k = 0; k < MAX_NUM_SAO_CLASSES; k++ )
+    {
+      offset[k] = rng.get( -7, 7 );
+    }
+
+    ClpRng clpRng{ 10 };
+
+    const Pel* srcPtr = srcBuf.data() + PADDING * srcStride + PADDING;
+    Pel* resPtr_ref = resBuf_ref.data() + PADDING * resStride + PADDING;
+    Pel* resPtr_opt = resBuf_opt.data() + PADDING * resStride + PADDING;
+
+    ref->offsetBlock( 10, clpRng, typeIdx, offset.data(), startIdx, srcPtr, resPtr_ref, srcStride, resStride,
+                      width, height, availMask, signLineBuf1, signLineBuf2 );
+    opt->offsetBlock( 10, clpRng, typeIdx, offset.data(), startIdx, srcPtr, resPtr_opt, srcStride, resStride,
+                      width, height, availMask, signLineBuf1, signLineBuf2 );
+
+    std::ostringstream sstm;
+    sstm << "offsetBlock typeIdx=" << typeIdx << " w=" << width << " h=" << height;
+    passed = compare_values_2d( sstm.str(), resBuf_ref.data(), resBuf_opt.data(),
+                                BUF_SIZE + 2 * PADDING, BUF_SIZE + 2 * PADDING ) && passed;
+  }
+
+  return passed;
+}
+
+static bool test_SAO()
+{
+  SampleAdaptiveOffset ref{ /*enableOpt=*/false };
+  SampleAdaptiveOffset opt{ /*enableOpt=*/true };
+
+  ref.init( VVENC_CHROMA_420, MAX_CU_SIZE, MAX_CU_SIZE, 0, 0 );
+  opt.init( VVENC_CHROMA_420, MAX_CU_SIZE, MAX_CU_SIZE, 0, 0 );
+
+  unsigned num_cases = NUM_CASES;
+  bool passed = true;
+
+  passed = check_offsetBlock( &ref, &opt, num_cases, SAO_TYPE_EO_0 ) && passed;
+  passed = check_offsetBlock( &ref, &opt, num_cases, SAO_TYPE_EO_90 ) && passed;
+  passed = check_offsetBlock( &ref, &opt, num_cases, SAO_TYPE_EO_135 ) && passed;
+  passed = check_offsetBlock( &ref, &opt, num_cases, SAO_TYPE_EO_45 ) && passed;
+  passed = check_offsetBlock( &ref, &opt, num_cases, SAO_TYPE_BO ) && passed;
+
+  return passed;
+}
+#endif // ENABLE_SIMD_OPT_SAO
+
 struct UnitTestEntry
 {
   std::string name;
@@ -2370,6 +2453,9 @@ static const UnitTestEntry test_suites[] = {
 #endif
 #if ENABLE_SIMD_OPT_ALF
     { "ALF", test_AdaptiveLoopFilter },
+#endif
+#if ENABLE_SIMD_OPT_SAO
+    { "SAO", test_SAO },
 #endif
 };
 
