@@ -156,6 +156,12 @@ private:
   void _initQuantX86();
 #endif
 
+#if defined(TARGET_SIMD_ARM)  && ENABLE_SIMD_OPT_QUANT
+  void initQuantARM();
+  template <ARM_VEXT vext>
+  void _initQuantARM();
+#endif
+
 protected:
   int      m_RDOQ;
   bool     m_useRDOQTS;

@@ -287,6 +287,9 @@ Quant::Quant( const Quant* other, bool useScalingLists ) : m_RDOQ( 0 ), m_useRDO
 #if defined( TARGET_SIMD_X86 ) && ENABLE_SIMD_OPT_QUANT
   initQuantX86();
 #endif
+#if defined( TARGET_SIMD_ARM ) && ENABLE_SIMD_OPT_QUANT
+  initQuantARM();
+#endif
 
 }
 
@@ -889,6 +892,13 @@ bool Quant::xNeedRDOQ(TransformUnit& tu, const ComponentID compID, const CCoeffB
   } // for n
   return false;
 }
+
+#if defined( TARGET_SIMD_ARM ) && ENABLE_SIMD_OPT_QUANT
+void Quant::initQuantARM()
+{
+  _initQuantARM<NEON>();
+}
+#endif
 
 } // namespace vvenc
 
