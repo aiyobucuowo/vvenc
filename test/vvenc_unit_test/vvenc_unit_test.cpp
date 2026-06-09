@@ -2337,6 +2337,150 @@ static bool test_AdaptiveLoopFilter()
 }
 #endif // ENABLE_SIMD_OPT_ALF
 
+#if ENABLE_SIMD_DBLF
+#include "CommonLib/LoopFilter.h"
+
+static bool check_xPelFilterLuma( LoopFilter* ref, LoopFilter* opt, unsigned num_cases )
+{
+  printf( "Testing LoopFilter::xPelFilterLuma\n" );
+  
+  DimensionGenerator rng;
+  InputGenerator<Pel> gen{ 10, /*is_signed=*/false }; // 10-bit unsigned
+  
+  // Allocate buffer with padding for filter access
+  static constexpr int BUF_SIZE = 64;
+  static constexpr int PADDING = 8;
+  std::vector<Pel> buf_ref( ( BUF_SIZE + 2 * PADDING ) * ( BUF_SIZE + 2 * PADDING ) );
+  std::vector<Pel> buf_opt( ( BUF_SIZE + 2 * PADDING ) * ( BUF_SIZE + 2 * PADDING ) );
+  
+  bool passed = true;
+  
+  for( unsigned i = 0; i < num_cases; ++i )
+  {
+    // Random parameters
+    int tc = rng.get( 1, 50 );
+    bool sw = rng.get( 0, 1 ) != 0;
+    int iThrCut = rng.get( 1, 20 );
+    bool bFilterSecondP = rng.get( 0, 1 ) != 0;
+    bool bFilterSecondQ = rng.get( 0, 1 ) != 0;
+    
+    ClpRng clpRng{ 10 };
+    
+    // Fill buffers with random data
+    std::generate( buf_ref.begin(), buf_ref.end(), gen );
+    std::copy( buf_ref.begin(), buf_ref.end(), buf_opt.begin() );
+    
+    // Test horizontal filtering (offset = 1, step > 1)
+    {
+      ptrdiff_t step = rng.get( 16, 64 );
+      Pel* ptr_ref = buf_ref.data() + PADDING * ( BUF_SIZE + 2 * PADDING ) + PADDING + 4;
+      Pel* ptr_opt = buf_opt.data() + PADDING * ( BUF_SIZE + 2 * PADDING ) + PADDING + 4;
+      
+      ref->xPelFilterLuma( ptr_ref, step, 1, tc, sw, iThrCut, bFilterSecondP, bFilterSecondQ, clpRng );
+      opt->xPelFilterLuma( ptr_opt, step, 1, tc, sw, iThrCut, bFilterSecondP, bFilterSecondQ, clpRng );
+      
+      std::ostringstream sstm;
+      sstm << "xPelFilterLuma horizontal tc=" << tc << " sw=" << sw << " step=" << step;
+      passed = compare_values_2d( sstm.str(), buf_ref.data(), buf_opt.data(), 
+                                  BUF_SIZE + 2 * PADDING, BUF_SIZE + 2 * PADDING ) && passed;
+    }
+    
+    // Test vertical filtering (offset > 1, step = 1)
+    {
+      std::generate( buf_ref.begin(), buf_ref.end(), gen );
+      std::copy( buf_ref.begin(), buf_ref.end(), buf_opt.begin() );
+      
+      ptrdiff_t offset = rng.get( 16, 64 );
+      Pel* ptr_ref = buf_ref.data() + PADDING * ( BUF_SIZE + 2 * PADDING ) + PADDING + 4 * offset;
+      Pel* ptr_opt = buf_opt.data() + PADDING * ( BUF_SIZE + 2 * PADDING ) + PADDING + 4 * offset;
+      
+      ref->xPelFilterLuma( ptr_ref, 1, offset, tc, sw, iThrCut, bFilterSecondP, bFilterSecondQ, clpRng );
+      opt->xPelFilterLuma( ptr_opt, 1, offset, tc, sw, iThrCut, bFilterSecondP, bFilterSecondQ, clpRng );
+      
+      std::ostringstream sstm;
+      sstm << "xPelFilterLuma vertical tc=" << tc << " sw=" << sw << " offset=" << offset;
+      passed = compare_values_2d( sstm.str(), buf_ref.data(), buf_opt.data(), 
+                                  BUF_SIZE + 2 * PADDING, BUF_SIZE + 2 * PADDING ) && passed;
+    }
+  }
+  
+  return passed;
+}
+
+static bool check_xFilteringPandQ( LoopFilter* ref, LoopFilter* opt, unsigned num_cases )
+{
+  printf( "Testing LoopFilter::xFilteringPandQ\n" );
+  
+  DimensionGenerator rng;
+  InputGenerator<Pel> gen{ 10, /*is_signed=*/false };
+  
+  static constexpr int BUF_SIZE = 64;
+  static constexpr int PADDING = 16;
+  std::vector<Pel> buf_ref( ( BUF_SIZE + 2 * PADDING ) * ( BUF_SIZE + 2 * PADDING ) );
+  std::vector<Pel> buf_opt( ( BUF_SIZE + 2 * PADDING ) * ( BUF_SIZE + 2 * PADDING ) );
+  
+  bool passed = true;
+  
+  for( unsigned i = 0; i < num_cases; ++i )
+  {
+    int tc = rng.get( 1, 50 );
+    int numberPSide = rng.getOneOf( std::vector<int>{ 5, 7 } );
+    int numberQSide = rng.getOneOf( std::vector<int>{ 5, 7 } );
+    
+    std::generate( buf_ref.begin(), buf_ref.end(), gen );
+    std::copy( buf_ref.begin(), buf_ref.end(), buf_opt.begin() );
+    
+    // Test horizontal (step = 1)
+    {
+      Pel* ptr_ref = buf_ref.data() + PADDING * ( BUF_SIZE + 2 * PADDING ) + PADDING + numberPSide;
+      Pel* ptr_opt = buf_opt.data() + PADDING * ( BUF_SIZE + 2 * PADDING ) + PADDING + numberPSide;
+      
+      ref->xFilteringPandQ( ptr_ref, 1, 1, numberPSide, numberQSide, tc );
+      opt->xFilteringPandQ( ptr_opt, 1, 1, numberPSide, numberQSide, tc );
+      
+      std::ostringstream sstm;
+      sstm << "xFilteringPandQ horizontal tc=" << tc << " P=" << numberPSide << " Q=" << numberQSide;
+      passed = compare_values_2d( sstm.str(), buf_ref.data(), buf_opt.data(), 
+                                  BUF_SIZE + 2 * PADDING, BUF_SIZE + 2 * PADDING ) && passed;
+    }
+    
+    // Test vertical (offset = 1)
+    {
+      std::generate( buf_ref.begin(), buf_ref.end(), gen );
+      std::copy( buf_ref.begin(), buf_ref.end(), buf_opt.begin() );
+      
+      ptrdiff_t step = rng.get( 16, 64 );
+      Pel* ptr_ref = buf_ref.data() + PADDING * ( BUF_SIZE + 2 * PADDING ) + PADDING + numberPSide;
+      Pel* ptr_opt = buf_opt.data() + PADDING * ( BUF_SIZE + 2 * PADDING ) + PADDING + numberPSide;
+      
+      ref->xFilteringPandQ( ptr_ref, step, 1, numberPSide, numberQSide, tc );
+      opt->xFilteringPandQ( ptr_opt, step, 1, numberPSide, numberQSide, tc );
+      
+      std::ostringstream sstm;
+      sstm << "xFilteringPandQ vertical tc=" << tc << " P=" << numberPSide << " Q=" << numberQSide << " step=" << step;
+      passed = compare_values_2d( sstm.str(), buf_ref.data(), buf_opt.data(), 
+                                  BUF_SIZE + 2 * PADDING, BUF_SIZE + 2 * PADDING ) && passed;
+    }
+  }
+  
+  return passed;
+}
+
+static bool test_LoopFilter()
+{
+  LoopFilter ref;
+  LoopFilter opt;
+  
+  unsigned num_cases = NUM_CASES;
+  bool passed = true;
+  
+  passed = check_xPelFilterLuma( &ref, &opt, num_cases ) && passed;
+  passed = check_xFilteringPandQ( &ref, &opt, num_cases ) && passed;
+  
+  return passed;
+}
+#endif // ENABLE_SIMD_DBLF
+
 struct UnitTestEntry
 {
   std::string name;
@@ -2370,6 +2514,9 @@ static const UnitTestEntry test_suites[] = {
 #endif
 #if ENABLE_SIMD_OPT_ALF
     { "ALF", test_AdaptiveLoopFilter },
+#endif
+#if ENABLE_SIMD_DBLF
+    { "LoopFilter", test_LoopFilter },
 #endif
 };
 

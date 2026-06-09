@@ -76,13 +76,21 @@ private:
   static const uint16_t sm_tcTable  [MAX_QP + 3];
   static const uint8_t  sm_betaTable[MAX_QP + 1];
 
+public:
   void( *xPelFilterLuma  )( Pel* piSrc, const ptrdiff_t step, const ptrdiff_t offset, const int tc, const bool sw, const int iThrCut, const bool bFilterSecondP, const bool bFilterSecondQ, const ClpRng& clpRng );
   void( *xFilteringPandQ )( Pel* src, ptrdiff_t step, const ptrdiff_t offset, int numberPSide, int numberQSide, int tc );
 
+private:
 #if defined(TARGET_SIMD_X86)  && ENABLE_SIMD_DBLF
   void initLoopFilterX86();
   template <X86_VEXT vext>
   void _initLoopFilterX86();
+#endif
+
+#if defined(TARGET_SIMD_ARM)  && ENABLE_SIMD_DBLF
+  void initLoopFilterARM();
+  template <ARM_VEXT vext>
+  void _initLoopFilterARM();
 #endif
 
 public:
