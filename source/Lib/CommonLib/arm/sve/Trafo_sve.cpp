@@ -114,6 +114,79 @@ inline void fastFwdCore_reduce_x4_sve<256>( TCoeff* dst, svint64_t v0, svint64_t
   vst1q_s32( dst, v0123 );
 }
 
+template<unsigned trSize>
+static void fastInvCore_sve( const TMatrixCoeff* it, const TCoeff* src, TCoeff* dst, unsigned lines,
+                              unsigned reducedLines, unsigned rows )
+{
+  static_assert( trSize % 4 == 0, "trSize should be a multiple of four" );
+  CHECK( rows % 4 != 0, "rows should be a multiple of four" );
+  CHECK( rows == 0, "rows should be non-zero" );
+
+  svbool_t pg = svptrue_b16();
+
+  unsigned i = 0;
+  for( ; i != ( reducedLines & ~3U ); i += 4 )
+  {
+    unsigned j = 0;
+    do
+    {
+      const TCoeff* srci      = src + i;
+      const TMatrixCoeff* itj = it + j;
+      TCoeff* dstij           = dst + i * trSize + j;
+
+      int32x4_t d0 = vld1q_s32( dstij + 0 * trSize );
+      int32x4_t d1 = vld1q_s32( dstij + 1 * trSize );
+      int32x4_t d2 = vld1q_s32( dstij + 2 * trSize );
+      int32x4_t d3 = vld1q_s32( dstij + 3 * trSize );
+
+      unsigned k = rows;
+      do
+      {
+        int16x4_t s = vmovn_s32( vld1q_s32( srci ) );
+        int16x4_t c = vld1_s16( itj );
+
+        d0 = vmlal_lane_s16( d0, c, s, 0 );
+        d1 = vmlal_lane_s16( d1, c, s, 1 );
+        d2 = vmlal_lane_s16( d2, c, s, 2 );
+        d3 = vmlal_lane_s16( d3, c, s, 3 );
+
+        srci += lines;
+        itj += trSize;
+      } while( --k != 0 );
+
+      vst1q_s32( dstij + 0 * trSize, d0 );
+      vst1q_s32( dstij + 1 * trSize, d1 );
+      vst1q_s32( dstij + 2 * trSize, d2 );
+      vst1q_s32( dstij + 3 * trSize, d3 );
+
+      j += 4;
+    } while( j != trSize );
+  }
+
+  for( ; i != reducedLines; ++i )
+  {
+    unsigned j = 0;
+    do
+    {
+      const TCoeff* srci      = src + i;
+      const TMatrixCoeff* itj = it + j;
+      TCoeff* dstij           = dst + i * trSize + j;
+
+      int32_t d0 = *dstij;
+      unsigned k = rows;
+      do
+      {
+        d0 += *srci * *itj;
+
+        srci += lines;
+        itj += trSize;
+      } while( --k != 0 );
+
+      *dstij = d0;
+    } while( ++j != trSize );
+  }
+}
+
 template<int vlBits, unsigned trVecs>
 static void fastFwdCore_nVec_sve( const TMatrixCoeff* tc, const TCoeff* src, TCoeff* dst, unsigned line,
                                   unsigned reducedLine, unsigned cutoff, int shift )
@@ -222,6 +295,13 @@ static void fastFwdCore_nVec_sve( const TMatrixCoeff* tc, const TCoeff* src, TCo
 template<>
 void TCoeffOps::_initTCoeffOpsARM<SVE>()
 {
+  // Wire up fastInvCore for all transform sizes
+  fastInvCore[ 0 ] = fastInvCore_sve<4>;
+  fastInvCore[ 1 ] = fastInvCore_sve<8>;
+  fastInvCore[ 2 ] = fastInvCore_sve<16>;
+  fastInvCore[ 3 ] = fastInvCore_sve<32>;
+  fastInvCore[ 4 ] = fastInvCore_sve<64>;
+
   // Wire up kernels based on how many vector iterations we need in the inner
   // loop. Use Neon if we don't have at least one vector of work to do. Arm
   // Neoverse micro-architectures only currently exist with vector lengths of
