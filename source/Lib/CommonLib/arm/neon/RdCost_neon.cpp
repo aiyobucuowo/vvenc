@@ -241,14 +241,15 @@ static uint32_t xCalcHAD16x16_fast_Neon( const Pel *piOrg, const Pel *piCur, con
   m3[6].val[0] = vaddq_s32( m3[6].val[0], m3[6].val[1] );
   m3[7].val[0] = vaddq_s32( m3[7].val[0], m3[7].val[1] );
 
-  m3[0].val[0] = vaddq_s32( m3[0].val[0], m3[1].val[0] );
-  m3[2].val[0] = vaddq_s32( m3[2].val[0], m3[3].val[0] );
-  m3[4].val[0] = vaddq_s32( m3[4].val[0], m3[5].val[0] );
-  m3[6].val[0] = vaddq_s32( m3[6].val[0], m3[7].val[0] );
+  // Use pairwise add for efficient horizontal reduction
+  m3[0].val[0] = vpaddq_s32( m3[0].val[0], m3[1].val[0] );
+  m3[2].val[0] = vpaddq_s32( m3[2].val[0], m3[3].val[0] );
+  m3[4].val[0] = vpaddq_s32( m3[4].val[0], m3[5].val[0] );
+  m3[6].val[0] = vpaddq_s32( m3[6].val[0], m3[7].val[0] );
 
-  m3[0].val[0] = vaddq_s32( m3[0].val[0], m3[2].val[0] );
-  m3[4].val[0] = vaddq_s32( m3[4].val[0], m3[6].val[0] );
-  int32x4_t iSum = vaddq_s32( m3[0].val[0], m3[4].val[0] );
+  m3[0].val[0] = vpaddq_s32( m3[0].val[0], m3[2].val[0] );
+  m3[4].val[0] = vpaddq_s32( m3[4].val[0], m3[6].val[0] );
+  int32x4_t iSum = vpaddq_s32( m3[0].val[0], m3[4].val[0] );
 
   uint32_t sad = ( uint32_t ) horizontal_add_s32x4(iSum);
   uint32_t absDC = vgetq_lane_s32( m4[0].val[0], 0 );
@@ -379,14 +380,15 @@ static uint32_t xCalcHAD8x8_Neon( const Pel *piOrg, const Pel *piCur, const int 
   m3[6].val[0] = vaddq_s32( m3[6].val[0], m3[6].val[1] );
   m3[7].val[0] = vaddq_s32( m3[7].val[0], m3[7].val[1] );
 
-  m3[0].val[0] = vaddq_s32( m3[0].val[0], m3[1].val[0] );
-  m3[2].val[0] = vaddq_s32( m3[2].val[0], m3[3].val[0] );
-  m3[4].val[0] = vaddq_s32( m3[4].val[0], m3[5].val[0] );
-  m3[6].val[0] = vaddq_s32( m3[6].val[0], m3[7].val[0] );
+  // Use pairwise add for efficient horizontal reduction
+  m3[0].val[0] = vpaddq_s32( m3[0].val[0], m3[1].val[0] );
+  m3[2].val[0] = vpaddq_s32( m3[2].val[0], m3[3].val[0] );
+  m3[4].val[0] = vpaddq_s32( m3[4].val[0], m3[5].val[0] );
+  m3[6].val[0] = vpaddq_s32( m3[6].val[0], m3[7].val[0] );
 
-  m3[0].val[0] = vaddq_s32( m3[0].val[0], m3[2].val[0] );
-  m3[4].val[0] = vaddq_s32( m3[4].val[0], m3[6].val[0] );
-  int32x4_t iSum = vaddq_s32( m3[0].val[0], m3[4].val[0] );
+  m3[0].val[0] = vpaddq_s32( m3[0].val[0], m3[2].val[0] );
+  m3[4].val[0] = vpaddq_s32( m3[4].val[0], m3[6].val[0] );
+  int32x4_t iSum = vpaddq_s32( m3[0].val[0], m3[4].val[0] );
 
   uint32_t sad = ( uint32_t ) horizontal_add_s32x4(iSum);
   uint32_t absDC = vgetq_lane_s32( m4[0].val[0], 0 );
@@ -638,41 +640,42 @@ static Distortion xCalcHAD16x8_neon( const Pel* piOrg, const Pel* piCur, int iSt
 
   uint32_t absDC = vgetq_lane_s32( m3[0], 0 );
 
-  m3[0] = vaddq_s32( m3[0], m3[1] );
-  m3[2] = vaddq_s32( m3[2], m3[3] );
-  m3[4] = vaddq_s32( m3[4], m3[5] );
-  m3[6] = vaddq_s32( m3[6], m3[7] );
-  m3[8] = vaddq_s32( m3[8], m3[9] );
-  m3[10] = vaddq_s32( m3[10], m3[11] );
-  m3[12] = vaddq_s32( m3[12], m3[13] );
-  m3[14] = vaddq_s32( m3[14], m3[15] );
-  m3[16] = vaddq_s32( m3[16], m3[17] );
-  m3[18] = vaddq_s32( m3[18], m3[19] );
-  m3[20] = vaddq_s32( m3[20], m3[21] );
-  m3[22] = vaddq_s32( m3[22], m3[23] );
-  m3[24] = vaddq_s32( m3[24], m3[25] );
-  m3[26] = vaddq_s32( m3[26], m3[27] );
-  m3[28] = vaddq_s32( m3[28], m3[29] );
-  m3[30] = vaddq_s32( m3[30], m3[31] );
+  // Use pairwise add for efficient horizontal reduction
+  m3[0] = vpaddq_s32( m3[0], m3[1] );
+  m3[2] = vpaddq_s32( m3[2], m3[3] );
+  m3[4] = vpaddq_s32( m3[4], m3[5] );
+  m3[6] = vpaddq_s32( m3[6], m3[7] );
+  m3[8] = vpaddq_s32( m3[8], m3[9] );
+  m3[10] = vpaddq_s32( m3[10], m3[11] );
+  m3[12] = vpaddq_s32( m3[12], m3[13] );
+  m3[14] = vpaddq_s32( m3[14], m3[15] );
+  m3[16] = vpaddq_s32( m3[16], m3[17] );
+  m3[18] = vpaddq_s32( m3[18], m3[19] );
+  m3[20] = vpaddq_s32( m3[20], m3[21] );
+  m3[22] = vpaddq_s32( m3[22], m3[23] );
+  m3[24] = vpaddq_s32( m3[24], m3[25] );
+  m3[26] = vpaddq_s32( m3[26], m3[27] );
+  m3[28] = vpaddq_s32( m3[28], m3[29] );
+  m3[30] = vpaddq_s32( m3[30], m3[31] );
 
-  m3[0] = vaddq_s32( m3[0], m3[2] );
-  m3[4] = vaddq_s32( m3[4], m3[6] );
-  m3[8] = vaddq_s32( m3[8], m3[10] );
-  m3[12] = vaddq_s32( m3[12], m3[14] );
-  m3[16] = vaddq_s32( m3[16], m3[18] );
-  m3[20] = vaddq_s32( m3[20], m3[22] );
-  m3[24] = vaddq_s32( m3[24], m3[26] );
-  m3[28] = vaddq_s32( m3[28], m3[30] );
+  m3[0] = vpaddq_s32( m3[0], m3[2] );
+  m3[4] = vpaddq_s32( m3[4], m3[6] );
+  m3[8] = vpaddq_s32( m3[8], m3[10] );
+  m3[12] = vpaddq_s32( m3[12], m3[14] );
+  m3[16] = vpaddq_s32( m3[16], m3[18] );
+  m3[20] = vpaddq_s32( m3[20], m3[22] );
+  m3[24] = vpaddq_s32( m3[24], m3[26] );
+  m3[28] = vpaddq_s32( m3[28], m3[30] );
 
-  m3[0] = vaddq_s32( m3[0], m3[4] );
-  m3[8] = vaddq_s32( m3[8], m3[12] );
-  m3[16] = vaddq_s32( m3[16], m3[20] );
-  m3[24] = vaddq_s32( m3[24], m3[28] );
+  m3[0] = vpaddq_s32( m3[0], m3[4] );
+  m3[8] = vpaddq_s32( m3[8], m3[12] );
+  m3[16] = vpaddq_s32( m3[16], m3[20] );
+  m3[24] = vpaddq_s32( m3[24], m3[28] );
 
-  m3[0] = vaddq_s32( m3[0], m3[8] );
-  m3[16] = vaddq_s32( m3[16], m3[24] );
+  m3[0] = vpaddq_s32( m3[0], m3[8] );
+  m3[16] = vpaddq_s32( m3[16], m3[24] );
 
-  m3[0] = vaddq_s32( m3[0], m3[16] );
+  m3[0] = vpaddq_s32( m3[0], m3[16] );
 
   int sad = horizontal_add_s32x4( m3[0] );
 
@@ -924,41 +927,42 @@ static Distortion xCalcHAD8x16_neon( const Pel* piOrg, const Pel* piCur, int iSt
 
   uint32_t absDC = vgetq_lane_s32( m3[0][0], 0 );
 
-  m3[0][0] = vaddq_s32( m3[0][0], m3[0][1] );
-  m3[0][2] = vaddq_s32( m3[0][2], m3[0][3] );
-  m3[0][4] = vaddq_s32( m3[0][4], m3[0][5] );
-  m3[0][6] = vaddq_s32( m3[0][6], m3[0][7] );
-  m3[0][8] = vaddq_s32( m3[0][8], m3[0][9] );
-  m3[0][10] = vaddq_s32( m3[0][10], m3[0][11] );
-  m3[0][12] = vaddq_s32( m3[0][12], m3[0][13] );
-  m3[0][14] = vaddq_s32( m3[0][14], m3[0][15] );
-  m3[1][0] = vaddq_s32( m3[1][0], m3[1][1] );
-  m3[1][2] = vaddq_s32( m3[1][2], m3[1][3] );
-  m3[1][4] = vaddq_s32( m3[1][4], m3[1][5] );
-  m3[1][6] = vaddq_s32( m3[1][6], m3[1][7] );
-  m3[1][8] = vaddq_s32( m3[1][8], m3[1][9] );
-  m3[1][10] = vaddq_s32( m3[1][10], m3[1][11] );
-  m3[1][12] = vaddq_s32( m3[1][12], m3[1][13] );
-  m3[1][14] = vaddq_s32( m3[1][14], m3[1][15] );
+  // Use pairwise add for efficient horizontal reduction
+  m3[0][0] = vpaddq_s32( m3[0][0], m3[0][1] );
+  m3[0][2] = vpaddq_s32( m3[0][2], m3[0][3] );
+  m3[0][4] = vpaddq_s32( m3[0][4], m3[0][5] );
+  m3[0][6] = vpaddq_s32( m3[0][6], m3[0][7] );
+  m3[0][8] = vpaddq_s32( m3[0][8], m3[0][9] );
+  m3[0][10] = vpaddq_s32( m3[0][10], m3[0][11] );
+  m3[0][12] = vpaddq_s32( m3[0][12], m3[0][13] );
+  m3[0][14] = vpaddq_s32( m3[0][14], m3[0][15] );
+  m3[1][0] = vpaddq_s32( m3[1][0], m3[1][1] );
+  m3[1][2] = vpaddq_s32( m3[1][2], m3[1][3] );
+  m3[1][4] = vpaddq_s32( m3[1][4], m3[1][5] );
+  m3[1][6] = vpaddq_s32( m3[1][6], m3[1][7] );
+  m3[1][8] = vpaddq_s32( m3[1][8], m3[1][9] );
+  m3[1][10] = vpaddq_s32( m3[1][10], m3[1][11] );
+  m3[1][12] = vpaddq_s32( m3[1][12], m3[1][13] );
+  m3[1][14] = vpaddq_s32( m3[1][14], m3[1][15] );
 
-  m3[0][0] = vaddq_s32( m3[0][0], m3[0][2] );
-  m3[0][4] = vaddq_s32( m3[0][4], m3[0][6] );
-  m3[0][8] = vaddq_s32( m3[0][8], m3[0][10] );
-  m3[0][12] = vaddq_s32( m3[0][12], m3[0][14] );
-  m3[1][0] = vaddq_s32( m3[1][0], m3[1][2] );
-  m3[1][4] = vaddq_s32( m3[1][4], m3[1][6] );
-  m3[1][8] = vaddq_s32( m3[1][8], m3[1][10] );
-  m3[1][12] = vaddq_s32( m3[1][12], m3[1][14] );
+  m3[0][0] = vpaddq_s32( m3[0][0], m3[0][2] );
+  m3[0][4] = vpaddq_s32( m3[0][4], m3[0][6] );
+  m3[0][8] = vpaddq_s32( m3[0][8], m3[0][10] );
+  m3[0][12] = vpaddq_s32( m3[0][12], m3[0][14] );
+  m3[1][0] = vpaddq_s32( m3[1][0], m3[1][2] );
+  m3[1][4] = vpaddq_s32( m3[1][4], m3[1][6] );
+  m3[1][8] = vpaddq_s32( m3[1][8], m3[1][10] );
+  m3[1][12] = vpaddq_s32( m3[1][12], m3[1][14] );
 
-  m3[0][0] = vaddq_s32( m3[0][0], m3[0][4] );
-  m3[0][8] = vaddq_s32( m3[0][8], m3[0][12] );
-  m3[1][0] = vaddq_s32( m3[1][0], m3[1][4] );
-  m3[1][8] = vaddq_s32( m3[1][8], m3[1][12] );
+  m3[0][0] = vpaddq_s32( m3[0][0], m3[0][4] );
+  m3[0][8] = vpaddq_s32( m3[0][8], m3[0][12] );
+  m3[1][0] = vpaddq_s32( m3[1][0], m3[1][4] );
+  m3[1][8] = vpaddq_s32( m3[1][8], m3[1][12] );
 
-  m3[0][0] = vaddq_s32( m3[0][0], m3[0][8] );
-  m3[1][0] = vaddq_s32( m3[1][0], m3[1][8] );
+  m3[0][0] = vpaddq_s32( m3[0][0], m3[0][8] );
+  m3[1][0] = vpaddq_s32( m3[1][0], m3[1][8] );
 
-  m3[0][0] = vaddq_s32( m3[0][0], m3[1][0] );
+  m3[0][0] = vpaddq_s32( m3[0][0], m3[1][0] );
 
   uint32_t sad = horizontal_add_s32x4( m3[0][0] );
 
