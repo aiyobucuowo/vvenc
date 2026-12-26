@@ -57,6 +57,8 @@ POSSIBILITY OF SUCH DAMAGE.
 #include "reverse_neon.h"
 #include "sum_neon.h"
 
+#include <type_traits>
+
 //! \ingroup CommonLib
 //! \{
 
@@ -978,6 +980,166 @@ void simdInterpolateHorM2_N4_neon( const int16_t* src, int srcStride, int16_t* d
   }
 }
 
+// Vertical filters for four output rows at a time: the output rows r .. r + 3 take the source rows r .. r + NTAPS + 2,
+// which the 4-row loops below load once per 8 (or 4) columns instead of once per output row. Tap t of a row multiplies
+// with lane FirstTap + t of the coefficient vector, whose lanes 0 .. 3 are cvlo and 4 .. 7 cvhi (cvlo alone for 4 taps).
+// A lane is a template argument, so the taps are accumulated by recursion over compile-time indices.
+template<int Lane>
+static ALWAYS_INLINE void vert_tap_8_neon( int32x4_t& vsuma, int32x4_t& vsumb, int16x8_t vsrc, int16x4_t cvlo, int16x4_t cvhi )
+{
+  const int16x4_t c = Lane < 4 ? cvlo : cvhi;
+  vsuma = vmlal_lane_s16( vsuma, vget_low_s16( vsrc ), c, Lane & 3 );
+  vsumb = vmlal_lane_s16( vsumb, vget_high_s16( vsrc ), c, Lane & 3 );
+}
+
+template<int Lane>
+static ALWAYS_INLINE void vert_tap_4_neon( int32x4_t& vsuma, int16x4_t vsrc, int16x4_t cvlo, int16x4_t cvhi )
+{
+  vsuma = vmlal_lane_s16( vsuma, vsrc, Lane < 4 ? cvlo : cvhi, Lane & 3 );
+}
+
+template<int NTAPS, int FirstTap, int H, int T>
+struct VertTaps8
+{
+  static ALWAYS_INLINE void acc( int32x4_t& vsuma, int32x4_t& vsumb, const int16x8_t* row, int16x4_t cvlo, int16x4_t cvhi )
+  {
+    vert_tap_8_neon<FirstTap + T>( vsuma, vsumb, row[H + T], cvlo, cvhi );
+    VertTaps8<NTAPS, FirstTap, H, T + 1>::acc( vsuma, vsumb, row, cvlo, cvhi );
+  }
+};
+
+template<int NTAPS, int FirstTap, int H>
+struct VertTaps8<NTAPS, FirstTap, H, NTAPS>
+{
+  static ALWAYS_INLINE void acc( int32x4_t&, int32x4_t&, const int16x8_t*, int16x4_t, int16x4_t ) {}
+};
+
+template<int NTAPS, int FirstTap, int H, int T>
+struct VertTaps4
+{
+  static ALWAYS_INLINE void acc( int32x4_t& vsuma, const int16x4_t* row, int16x4_t cvlo, int16x4_t cvhi )
+  {
+    vert_tap_4_neon<FirstTap + T>( vsuma, row[H + T], cvlo, cvhi );
+    VertTaps4<NTAPS, FirstTap, H, T + 1>::acc( vsuma, row, cvlo, cvhi );
+  }
+};
+
+template<int NTAPS, int FirstTap, int H>
+struct VertTaps4<NTAPS, FirstTap, H, NTAPS>
+{
+  static ALWAYS_INLINE void acc( int32x4_t&, const int16x4_t*, int16x4_t, int16x4_t ) {}
+};
+
+// The output row H (0 .. 3) of the 4-row step, selected by a tag so that the row indices stay compile-time constants
+// (a pointer offset would make GCC copy the rows). One output row of the vertical filter for 8 columns from its
+// NTAPS-row window, filtered, shifted, packed and stored.
+template<bool isLast, int NTAPS, int FirstTap, int H>
+static ALWAYS_INLINE void vert_row_8_neon( const int16x8_t* row, std::integral_constant<int, H>, int16x4_t cvlo, int16x4_t cvhi,
+                                           int32x4_t voffset, int32x4_t invshift, int16x8_t vibdimax, int16_t* dst )
+{
+  int32x4_t vsuma = voffset;
+  int32x4_t vsumb = voffset;
+  VertTaps8<NTAPS, FirstTap, H, 0>::acc( vsuma, vsumb, row, cvlo, cvhi );
+  vsuma = vshlq_s32( vsuma, invshift );
+  vsumb = vshlq_s32( vsumb, invshift );
+  vst1q_s16( dst, pack_sum_s32_to_s16x8<isLast>( vsuma, vsumb, vibdimax ) );
+}
+
+// The same for the last 4 columns.
+template<bool isLast, int NTAPS, int FirstTap, int H>
+static ALWAYS_INLINE void vert_row_4_neon( const int16x4_t* row, std::integral_constant<int, H>, int16x4_t cvlo, int16x4_t cvhi,
+                                           int32x4_t voffset, int32x4_t invshift, int16x4_t vibdimax, int16_t* dst )
+{
+  int32x4_t vsuma = voffset;
+  VertTaps4<NTAPS, FirstTap, H, 0>::acc( vsuma, row, cvlo, cvhi );
+  vsuma = vshlq_s32( vsuma, invshift );
+  vst1_s16( dst, pack_sum_s32_to_s16x4<isLast>( vsuma, vibdimax ) );
+}
+
+// The symmetric vertical filter: the rows r + k and r + 2 * P - 1 - k of a window at r share tap k (lane k of cv, 4 lanes
+// at most), so they are added in 16 bits first and P taps are accumulated instead of 2 * P.
+template<int P, int H, int K>
+struct VertPairs
+{
+  static ALWAYS_INLINE void acc8( int32x4_t& vsuma, int32x4_t& vsumb, const int16x8_t* row, int16x4_t cv )
+  {
+    const int16x8_t pair = vaddq_s16( row[H + K], row[H + 2 * P - 1 - K] );
+    vsuma = vmlal_lane_s16( vsuma, vget_low_s16( pair ), cv, K );
+    vsumb = vmlal_lane_s16( vsumb, vget_high_s16( pair ), cv, K );
+    VertPairs<P, H, K + 1>::acc8( vsuma, vsumb, row, cv );
+  }
+
+  static ALWAYS_INLINE void acc4( int32x4_t& vsuma, const int16x4_t* row, int16x4_t cv )
+  {
+    vsuma = vmlal_lane_s16( vsuma, vadd_s16( row[H + K], row[H + 2 * P - 1 - K] ), cv, K );
+    VertPairs<P, H, K + 1>::acc4( vsuma, row, cv );
+  }
+};
+
+template<int P, int H>
+struct VertPairs<P, H, P>
+{
+  static ALWAYS_INLINE void acc8( int32x4_t&, int32x4_t&, const int16x8_t*, int16x4_t ) {}
+  static ALWAYS_INLINE void acc4( int32x4_t&, const int16x4_t*, int16x4_t ) {}
+};
+
+template<bool isLast, int P, int H>
+static ALWAYS_INLINE void vert_sym_row_8_neon( const int16x8_t* row, std::integral_constant<int, H>, int16x4_t cv, int32x4_t voffset,
+                                               int32x4_t invshift, int16x8_t vibdimax, int16_t* dst )
+{
+  int32x4_t vsuma = voffset;
+  int32x4_t vsumb = voffset;
+  VertPairs<P, H, 0>::acc8( vsuma, vsumb, row, cv );
+  vsuma = vshlq_s32( vsuma, invshift );
+  vsumb = vshlq_s32( vsumb, invshift );
+  vst1q_s16( dst, pack_sum_s32_to_s16x8<isLast>( vsuma, vsumb, vibdimax ) );
+}
+
+template<bool isLast, int P, int H>
+static ALWAYS_INLINE void vert_sym_row_4_neon( const int16x4_t* row, std::integral_constant<int, H>, int16x4_t cv, int32x4_t voffset,
+                                               int32x4_t invshift, int16x4_t vibdimax, int16_t* dst )
+{
+  int32x4_t vsuma = voffset;
+  VertPairs<P, H, 0>::acc4( vsuma, row, cv );
+  vsuma = vshlq_s32( vsuma, invshift );
+  vst1_s16( dst, pack_sum_s32_to_s16x4<isLast>( vsuma, vibdimax ) );
+}
+
+// The 4-row step of the vertical kernels: the source rows r .. r + NROWS - 1 are loaded once for the output rows r .. r + 3
+// (8 columns, then the last 4); each output row is filtered from its own window by F8 / F4 ( vert_row_8_neon<...> /
+// vert_row_4_neon<...> or their symmetric counterparts), which take the further arguments and the destination.
+#define VVENC_VERT_4ROWS( NROWS, F8, F4, ... )                                                                           \
+  for( ; height >= 4; height -= 4 )                                                                                     \
+  {                                                                                                                     \
+    int col = 0;                                                                                                        \
+    for( ; col + 8 <= width; col += 8 )                                                                                 \
+    {                                                                                                                   \
+      int16x8_t row[NROWS];                                                                                             \
+      for( int k = 0; k < NROWS; k++ )                                                                                  \
+      {                                                                                                                 \
+        row[k] = vld1q_s16( &src[col + k * srcStride] );                                                                \
+      }                                                                                                                 \
+      F8( row, std::integral_constant<int, 0>(), __VA_ARGS__, vibdimax, dst + col );                                    \
+      F8( row, std::integral_constant<int, 1>(), __VA_ARGS__, vibdimax, dst + col + dstStride );                        \
+      F8( row, std::integral_constant<int, 2>(), __VA_ARGS__, vibdimax, dst + col + 2 * dstStride );                    \
+      F8( row, std::integral_constant<int, 3>(), __VA_ARGS__, vibdimax, dst + col + 3 * dstStride );                    \
+    }                                                                                                                   \
+    if( col != width )                                                                                                  \
+    {                                                                                                                   \
+      int16x4_t row[NROWS];                                                                                             \
+      for( int k = 0; k < NROWS; k++ )                                                                                  \
+      {                                                                                                                 \
+        row[k] = vld1_s16( &src[col + k * srcStride] );                                                                 \
+      }                                                                                                                 \
+      F4( row, std::integral_constant<int, 0>(), __VA_ARGS__, vget_low_s16( vibdimax ), dst + col );                    \
+      F4( row, std::integral_constant<int, 1>(), __VA_ARGS__, vget_low_s16( vibdimax ), dst + col + dstStride );        \
+      F4( row, std::integral_constant<int, 2>(), __VA_ARGS__, vget_low_s16( vibdimax ), dst + col + 2 * dstStride );    \
+      F4( row, std::integral_constant<int, 3>(), __VA_ARGS__, vget_low_s16( vibdimax ), dst + col + 3 * dstStride );    \
+    }                                                                                                                   \
+    src += 4 * srcStride;                                                                                               \
+    dst += 4 * dstStride;                                                                                               \
+  }
+
 template<bool isLast>
 void simdInterpolateVer_N8_neon( const int16_t* src, int srcStride, int16_t* dst, int dstStride, int width, int height,
                                  int shift, int offset, const ClpRng& clpRng, int16_t const* coeff )
@@ -989,7 +1151,14 @@ void simdInterpolateVer_N8_neon( const int16_t* src, int srcStride, int16_t* dst
 
   const int16x8_t vcoeff = vld1q_s16( coeff );
 
-  do
+  const int16x4_t cvlo = vget_low_s16( vcoeff );
+  const int16x4_t cvhi = vget_high_s16( vcoeff );
+  const int32x4_t voffset = vdupq_n_s32( offset );
+
+  VVENC_VERT_4ROWS( 11, ( vert_row_8_neon<isLast, 8, 0> ), ( vert_row_4_neon<isLast, 8, 0> ), cvlo, cvhi, voffset, invshift )
+
+
+  for( ; height != 0; --height )
   {
     int col = 0;
     for( ; col + 8 <= width; col += 8 )
@@ -1060,7 +1229,7 @@ void simdInterpolateVer_N8_neon( const int16_t* src, int srcStride, int16_t* dst
 
     src += srcStride;
     dst += dstStride;
-  } while( --height != 0 );
+  }
 }
 
 // The 8-tap vertical filter for taps whose last one is 0: taps 0..6 of vcoeff (lane 7 is not read) on samples
@@ -1074,7 +1243,14 @@ void simdInterpolateVer_N7_neon( const int16_t* src, int srcStride, int16_t* dst
   const int16x8_t vibdimax = vdupq_n_s16( clpRng.max() );
   const int32x4_t invshift = vdupq_n_s32( -shift );
 
-  do
+  const int16x4_t cvlo = vget_low_s16( vcoeff );
+  const int16x4_t cvhi = vget_high_s16( vcoeff );
+  const int32x4_t voffset = vdupq_n_s32( offset );
+
+  VVENC_VERT_4ROWS( 10, ( vert_row_8_neon<isLast, 7, 0> ), ( vert_row_4_neon<isLast, 7, 0> ), cvlo, cvhi, voffset, invshift )
+
+
+  for( ; height != 0; --height )
   {
     int col = 0;
     for( ; col + 8 <= width; col += 8 )
@@ -1140,7 +1316,7 @@ void simdInterpolateVer_N7_neon( const int16_t* src, int srcStride, int16_t* dst
 
     src += srcStride;
     dst += dstStride;
-  } while( --height != 0 );
+  }
 }
 
 template<bool isLast>
@@ -1154,7 +1330,14 @@ void simdInterpolateVer_N6_neon( const int16_t* src, int srcStride, int16_t* dst
 
   const int16x8_t vcoeff = vld1q_s16( coeff );
 
-  do
+  const int16x4_t cvlo = vget_low_s16( vcoeff );
+  const int16x4_t cvhi = vget_high_s16( vcoeff );
+  const int32x4_t voffset = vdupq_n_s32( offset );
+
+  VVENC_VERT_4ROWS( 10, ( vert_row_8_neon<isLast, 6, 1> ), ( vert_row_4_neon<isLast, 6, 1> ), cvlo, cvhi, voffset, invshift )
+
+
+  for( ; height != 0; --height )
   {
     int col = 0;
     for( ; col + 8 <= width; col += 8 )
@@ -1215,7 +1398,7 @@ void simdInterpolateVer_N6_neon( const int16_t* src, int srcStride, int16_t* dst
 
     src += srcStride;
     dst += dstStride;
-  } while( --height != 0 );
+  }
 }
 
 template<bool isLast>
@@ -1229,7 +1412,14 @@ void simdInterpolateVer_N4_neon( const int16_t* src, int srcStride, int16_t* dst
 
   const int16x4_t vcoeff = vld1_s16( coeff );
 
-  do
+  const int16x4_t cvlo = vcoeff;
+  const int16x4_t cvhi = vcoeff;
+  const int32x4_t voffset = vdupq_n_s32( offset );
+
+  VVENC_VERT_4ROWS( 7, ( vert_row_8_neon<isLast, 4, 0> ), ( vert_row_4_neon<isLast, 4, 0> ), cvlo, cvhi, voffset, invshift )
+
+
+  for( ; height != 0; --height )
   {
     int col = 0;
     for( ; col + 8 <= width; col += 8 )
@@ -1280,7 +1470,7 @@ void simdInterpolateVer_N4_neon( const int16_t* src, int srcStride, int16_t* dst
 
     src += srcStride;
     dst += dstStride;
-  } while( --height != 0 );
+  }
 }
 
 template<bool isLast>
@@ -1373,7 +1563,14 @@ void simdInterpolateSym_neon( const int16_t* src, int srcStride, int16_t* dst, i
   const int32x4_t invshift = vdupq_n_s32( -shift );
   const int step           = isVertical ? srcStride : 1;
 
-  do
+  if( isVertical )
+  {
+    // Four output rows at a time: the 2 * P + 3 source rows they need are loaded once.
+    const int32x4_t voffset = vdupq_n_s32( offset );
+    VVENC_VERT_4ROWS( 2 * P + 3, ( vert_sym_row_8_neon<isLast, P> ), ( vert_sym_row_4_neon<isLast, P> ), taps, voffset, invshift )
+  }
+
+  for( ; height != 0; --height )
   {
     int col = 0;
     for( ; col + 8 <= width; col += 8 )
@@ -1416,7 +1613,7 @@ void simdInterpolateSym_neon( const int16_t* src, int srcStride, int16_t* dst, i
 
     src += srcStride;
     dst += dstStride;
-  } while( --height != 0 );
+  }
 }
 
 template<bool isVertical>
@@ -1544,6 +1741,24 @@ void simdFilter_neon( const ClpRng& clpRng, Pel const* src, int srcStride, Pel* 
   if( N == 8 )
   {
     CHECKD( width % 4 != 0 && width != 1, "N8 width must be 1 or multiple of 4! width=" << width );
+
+    if( width % 4 == 0 && c[0] == 0 && c[7] == 0 )
+    {
+      // Phases 1 - 3 and 15 of the luma table have both end taps zero: the six taps in lanes 1 .. 6 are what the 6-tap
+      // kernels read, one load and one multiply fewer per sample than the 7-tap ones. They start at the sample of the
+      // first tap, one step past the one the zero tap would have multiplied.
+      src += isVertical ? srcStride : 1;
+      if( !isVertical )
+      {
+        simdInterpolateHor_N6_neon<isLast>( src, srcStride, dst, dstStride, width, height, shift, offset, clpRng, c );
+      }
+      else
+      {
+        simdInterpolateVer_N6_neon<isLast>( src, srcStride, dst, dstStride, width, height, shift, offset, clpRng, c );
+      }
+
+      return;
+    }
 
     if( width % 4 == 0 && ( c[0] == 0 || c[7] == 0 ) )
     {
