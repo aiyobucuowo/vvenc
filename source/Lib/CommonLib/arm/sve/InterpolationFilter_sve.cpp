@@ -235,13 +235,11 @@ static ALWAYS_INLINE void simdFilter4x4_N6_sve( const ClpRng& clpRng, Pel const*
   dst += dstStride;
 }
 
-template<bool isLast>
-void simdFilter8xH_N8_sve( const ClpRng& clpRng, Pel const* src, int srcStride, Pel* dst, int dstStride, int width,
-                           int height, TFilterCoeff const* coeffH, TFilterCoeff const* coeffV )
+// The 8-wide 2-D filter with the SVE horizontal stage and the NEON vertical stage for vertical taps of kind VT (TapsKind).
+template<bool isLast, int VT>
+static void simdFilter8xH_N8_taps_sve( const ClpRng& clpRng, Pel const* src, int srcStride, Pel* dst, int dstStride,
+                                       int height, int16x8_t ch, int16x8_t cv )
 {
-  CHECKD( width != 8, "Width must be 8" );
-  CHECKD( height < 4, "Height must be >= 4" );
-  CHECKD( height % 4 != 0, "Height must be a multiple of 4" );
   CHECKD( IF_INTERNAL_PREC - clpRng.bd < 2, "Bit depth headroom must be at least 2" );
 
   OFFSET( src, srcStride, -3, -3 );
@@ -262,9 +260,6 @@ void simdFilter8xH_N8_sve( const ClpRng& clpRng, Pel const* src, int srcStride, 
   }
   const int32x4_t voffset2 = vdupq_n_s32( offset2nd );
   const int16x8_t vibdimax = vdupq_n_s16( clpRng.max() );
-
-  int16x8_t ch = vld1q_s16( coeffH );
-  int16x8_t cv = vld1q_s16( coeffV );
 
   int32x4_t invshift1st = vdupq_n_s32( -shift1st );
   int32x4_t invshift2nd = vdupq_n_s32( -shift2nd );
@@ -299,10 +294,10 @@ void simdFilter8xH_N8_sve( const ClpRng& clpRng, Pel const* src, int srcStride, 
     vsrcv[10] = narrow_first_pass_sve( filter_horiz_8x1_N8_sve( src, ch, vinit1, invshift1st ) );
     src += srcStride;
 
-    int32x4x2_t vsum0 = filter_vert_8x1_N8_neon( vsrcv + 0, cv, voffset2 );
-    int32x4x2_t vsum1 = filter_vert_8x1_N8_neon( vsrcv + 1, cv, voffset2 );
-    int32x4x2_t vsum2 = filter_vert_8x1_N8_neon( vsrcv + 2, cv, voffset2 );
-    int32x4x2_t vsum3 = filter_vert_8x1_N8_neon( vsrcv + 3, cv, voffset2 );
+    int32x4x2_t vsum0 = filter_vert_8x1_neon<VT>( vsrcv + 0, cv, voffset2 );
+    int32x4x2_t vsum1 = filter_vert_8x1_neon<VT>( vsrcv + 1, cv, voffset2 );
+    int32x4x2_t vsum2 = filter_vert_8x1_neon<VT>( vsrcv + 2, cv, voffset2 );
+    int32x4x2_t vsum3 = filter_vert_8x1_neon<VT>( vsrcv + 3, cv, voffset2 );
 
     int16x8_t d0, d1, d2, d3;
     if( isLast ) // clip
@@ -368,6 +363,35 @@ void simdFilter8xH_N8_sve( const ClpRng& clpRng, Pel const* src, int srcStride, 
 
 // The 16-wide filter as two 8-wide strips: each output depends only on its own column's taps, so the strips give the
 // same samples.
+// Dispatches one 8-wide strip on the vertical taps; the SVE horizontal stage multiplies four taps per lane, so a zero
+// tap costs nothing there and the stage has no variants.
+template<bool isLast>
+static void simdFilter8xH_N8_dispatch_sve( const ClpRng& clpRng, Pel const* src, int srcStride, Pel* dst, int dstStride,
+                                           int height, TFilterCoeff const* coeffH, TFilterCoeff const* coeffV )
+{
+  const int16x8_t ch = vld1q_s16( coeffH );
+  const int16x8_t cv = vld1q_s16( coeffV );
+
+  switch( taps_kind<8>( coeffV ) )
+  {
+  case TAPS_LAST_ZERO:  simdFilter8xH_N8_taps_sve<isLast, TAPS_LAST_ZERO>( clpRng, src, srcStride, dst, dstStride, height, ch, cv ); break;
+  case TAPS_FIRST_ZERO: simdFilter8xH_N8_taps_sve<isLast, TAPS_FIRST_ZERO>( clpRng, src, srcStride, dst, dstStride, height, ch, cv ); break;
+  case TAPS_SYMMETRIC:  simdFilter8xH_N8_taps_sve<isLast, TAPS_SYMMETRIC>( clpRng, src, srcStride, dst, dstStride, height, ch, cv ); break;
+  default:              simdFilter8xH_N8_taps_sve<isLast, TAPS_ALL>( clpRng, src, srcStride, dst, dstStride, height, ch, cv ); break;
+  }
+}
+
+template<bool isLast>
+void simdFilter8xH_N8_sve( const ClpRng& clpRng, Pel const* src, int srcStride, Pel* dst, int dstStride, int width,
+                           int height, TFilterCoeff const* coeffH, TFilterCoeff const* coeffV )
+{
+  CHECKD( width != 8, "Width must be 8" );
+  CHECKD( height < 4, "Height must be >= 4" );
+  CHECKD( height % 4 != 0, "Height must be a multiple of 4" );
+
+  simdFilter8xH_N8_dispatch_sve<isLast>( clpRng, src, srcStride, dst, dstStride, height, coeffH, coeffV );
+}
+
 template<bool isLast>
 void simdFilter16xH_N8_sve( const ClpRng& clpRng, Pel const* src, int srcStride, Pel* dst, int dstStride, int width,
                             int height, TFilterCoeff const* coeffH, TFilterCoeff const* coeffV )
