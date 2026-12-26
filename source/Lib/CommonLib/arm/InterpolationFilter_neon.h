@@ -104,26 +104,134 @@ static inline int32x4_t filter_vert_4x1_N6_neon( int16x4_t const vsrc[6], int16x
   return vsum;
 }
 
+// One tap of an 8-tap filter over 8 outputs held as low and high halves: tap T (T < 4) is lane T of the low half of the
+// coefficient vector, tap T + 4 is lane T of its high half. Used by the vertical and the horizontal stages.
+template<int T>
+static ALWAYS_INLINE void tap_lo_neon( int32x4_t& vsuma, int32x4_t& vsumb, int16x8_t vsrc, int16x8_t c )
+{
+  vsuma = vmlal_lane_s16( vsuma, vget_low_s16( vsrc ), vget_low_s16( c ), T );
+  vsumb = vmlal_lane_s16( vsumb, vget_high_s16( vsrc ), vget_low_s16( c ), T );
+}
+
+template<int T>
+static ALWAYS_INLINE void tap_hi_neon( int32x4_t& vsuma, int32x4_t& vsumb, int16x8_t vsrc, int16x8_t c )
+{
+  vsuma = vmlal_lane_s16( vsuma, vget_low_s16( vsrc ), vget_high_s16( c ), T );
+  vsumb = vmlal_lane_s16( vsumb, vget_high_s16( vsrc ), vget_high_s16( c ), T );
+}
+
+// The vertical stage of the 8-tap filters for 8 outputs, taps FirstTap .. LastTap of cv (lanes) on vsrc[t]:
+// every phase of the luma table has at most one zero end tap.
+template<int FirstTap, int LastTap>
+static ALWAYS_INLINE int32x4x2_t filter_vert_8x1_taps_neon( int16x8_t const* vsrc, int16x8_t cv, int32x4_t voffset2 )
+{
+  int32x4_t vsuma = voffset2, vsumb = voffset2;
+  if( FirstTap == 0 )
+  {
+    tap_lo_neon<0>( vsuma, vsumb, vsrc[0], cv );
+  }
+  tap_lo_neon<1>( vsuma, vsumb, vsrc[1], cv );
+  tap_lo_neon<2>( vsuma, vsumb, vsrc[2], cv );
+  tap_lo_neon<3>( vsuma, vsumb, vsrc[3], cv );
+  tap_hi_neon<0>( vsuma, vsumb, vsrc[4], cv );
+  tap_hi_neon<1>( vsuma, vsumb, vsrc[5], cv );
+  tap_hi_neon<2>( vsuma, vsumb, vsrc[6], cv );
+  if( LastTap == 7 )
+  {
+    tap_hi_neon<3>( vsuma, vsumb, vsrc[7], cv );
+  }
+
+  int32x4x2_t vsum;
+  vsum.val[0] = vsuma;
+  vsum.val[1] = vsumb;
+  return vsum;
+}
+
 static inline int32x4x2_t filter_vert_8x1_N8_neon( int16x8_t const vsrc[8], int16x8_t cv, int32x4_t voffset2 )
 {
+  return filter_vert_8x1_taps_neon<0, 7>( vsrc, cv, voffset2 );
+}
+
+// Symmetric taps (c[t] == c[7 - t]): the two rows that share a tap are added in 16 bits first, so four taps are
+// accumulated instead of eight. The pair sums fit in 16 bits: the rows are samples or first-pass outputs, which lie in
+// [-14330, 14314] at 10 bits.
+static inline int32x4x2_t filter_vert_8x1_sym_neon( int16x8_t const* vsrc, int16x8_t cv, int32x4_t voffset2 )
+{
+  const int16x8_t pair0 = vaddq_s16( vsrc[0], vsrc[7] );
+  const int16x8_t pair1 = vaddq_s16( vsrc[1], vsrc[6] );
+  const int16x8_t pair2 = vaddq_s16( vsrc[2], vsrc[5] );
+  const int16x8_t pair3 = vaddq_s16( vsrc[3], vsrc[4] );
+
+  int32x4_t vsuma = voffset2, vsumb = voffset2;
+  tap_lo_neon<0>( vsuma, vsumb, pair0, cv );
+  tap_lo_neon<1>( vsuma, vsumb, pair1, cv );
+  tap_lo_neon<2>( vsuma, vsumb, pair2, cv );
+  tap_lo_neon<3>( vsuma, vsumb, pair3, cv );
+
   int32x4x2_t vsum;
-  vsum.val[0] = vmlal_lane_s16( voffset2, vget_low_s16( vsrc[0] ), vget_low_s16( cv ), 0 );
-  vsum.val[1] = vmlal_lane_s16( voffset2, vget_high_s16( vsrc[0] ), vget_low_s16( cv ), 0 );
-  vsum.val[0] = vmlal_lane_s16( vsum.val[0], vget_low_s16( vsrc[1] ), vget_low_s16( cv ), 1 );
-  vsum.val[1] = vmlal_lane_s16( vsum.val[1], vget_high_s16( vsrc[1] ), vget_low_s16( cv ), 1 );
-  vsum.val[0] = vmlal_lane_s16( vsum.val[0], vget_low_s16( vsrc[2] ), vget_low_s16( cv ), 2 );
-  vsum.val[1] = vmlal_lane_s16( vsum.val[1], vget_high_s16( vsrc[2] ), vget_low_s16( cv ), 2 );
-  vsum.val[0] = vmlal_lane_s16( vsum.val[0], vget_low_s16( vsrc[3] ), vget_low_s16( cv ), 3 );
-  vsum.val[1] = vmlal_lane_s16( vsum.val[1], vget_high_s16( vsrc[3] ), vget_low_s16( cv ), 3 );
-  vsum.val[0] = vmlal_lane_s16( vsum.val[0], vget_low_s16( vsrc[4] ), vget_high_s16( cv ), 0 );
-  vsum.val[1] = vmlal_lane_s16( vsum.val[1], vget_high_s16( vsrc[4] ), vget_high_s16( cv ), 0 );
-  vsum.val[0] = vmlal_lane_s16( vsum.val[0], vget_low_s16( vsrc[5] ), vget_high_s16( cv ), 1 );
-  vsum.val[1] = vmlal_lane_s16( vsum.val[1], vget_high_s16( vsrc[5] ), vget_high_s16( cv ), 1 );
-  vsum.val[0] = vmlal_lane_s16( vsum.val[0], vget_low_s16( vsrc[6] ), vget_high_s16( cv ), 2 );
-  vsum.val[1] = vmlal_lane_s16( vsum.val[1], vget_high_s16( vsrc[6] ), vget_high_s16( cv ), 2 );
-  vsum.val[0] = vmlal_lane_s16( vsum.val[0], vget_low_s16( vsrc[7] ), vget_high_s16( cv ), 3 );
-  vsum.val[1] = vmlal_lane_s16( vsum.val[1], vget_high_s16( vsrc[7] ), vget_high_s16( cv ), 3 );
+  vsum.val[0] = vsuma;
+  vsum.val[1] = vsumb;
   return vsum;
+}
+
+// Which taps of a luma 8-tap phase are used: all eight, seven (the first or the last one is 0), or four pairs (the phase
+// is symmetric). Phases 1 - 4 end with 0, 12 - 15 start with 0 and 8 is symmetric.
+enum TapsKind : int
+{
+  TAPS_ALL = 0,
+  TAPS_LAST_ZERO = 1,
+  TAPS_FIRST_ZERO = 2,
+  TAPS_SYMMETRIC = 3
+};
+
+// The vertical stage for taps of kind Kind, see filter_vert_8x1_taps_neon and filter_vert_8x1_sym_neon.
+template<int Kind>
+static ALWAYS_INLINE int32x4x2_t filter_vert_8x1_neon( int16x8_t const* vsrc, int16x8_t cv, int32x4_t voffset2 )
+{
+  if( Kind == TAPS_SYMMETRIC )
+  {
+    return filter_vert_8x1_sym_neon( vsrc, cv, voffset2 );
+  }
+  if( Kind == TAPS_FIRST_ZERO )
+  {
+    return filter_vert_8x1_taps_neon<1, 7>( vsrc, cv, voffset2 );
+  }
+  if( Kind == TAPS_LAST_ZERO )
+  {
+    return filter_vert_8x1_taps_neon<0, 6>( vsrc, cv, voffset2 );
+  }
+  return filter_vert_8x1_taps_neon<0, 7>( vsrc, cv, voffset2 );
+}
+
+
+// The kind of a phase: symmetric first (the half-sample phase has no zero end tap), then a zero end tap.
+template<int N>
+static inline int taps_kind( const TFilterCoeff* c )
+{
+  bool symmetric = true;
+  for( int t = 0; t < N / 2; t++ )
+  {
+    symmetric = symmetric && c[t] == c[N - 1 - t];
+  }
+  if( symmetric )
+  {
+    return TAPS_SYMMETRIC;
+  }
+  if( c[N - 1] == 0 )
+  {
+    return TAPS_LAST_ZERO;
+  }
+  if( c[0] == 0 )
+  {
+    return TAPS_FIRST_ZERO;
+  }
+  return TAPS_ALL;
+}
+
+// A zero first tap is the zero last tap of the taps moved down one lane, on the samples one step on.
+static inline int16x8_t shift_taps_down_neon( int16x8_t c )
+{
+  return vextq_s16( c, vdupq_n_s16( 0 ), 1 );
 }
 
 static inline int32x4x4_t filter_vert_16x1_N8_neon( int16x8x2_t const vsrc[8], int16x8_t cv, int32x4_t voffset2 )

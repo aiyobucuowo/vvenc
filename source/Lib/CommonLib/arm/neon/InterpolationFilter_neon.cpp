@@ -161,49 +161,76 @@ void simdInterpolateN2_2D_neon( const ClpRng& clpRng, const Pel* src, const int 
   } while( height != 0 );
 }
 
-// The horizontal stage of the 8-tap filters for 8 outputs, tap by tap: offset + sum of ch[t] * src[x + t] over t = 0 .. 7,
-// in 32 bits for the low and the high four outputs, shifted and narrowed to 16 bits.
+// The horizontal stage of the 8-tap filters for 8 outputs, tap by tap: offset + sum of ch[t] * src[x + t] over the taps
+// 0 .. NTaps - 1 (NTaps is 7 when the last tap is 0), in 32 bits for the low and the high four outputs, shifted and
+// narrowed to 16 bits.
+template<int NTaps>
 static inline int16x8_t filter_horiz_8x1_N8_neon( Pel const* src, int16x8_t ch, int32x4_t voffset1, int32x4_t invshift1st )
 {
-  const int16x8_t vsrc0 = vld1q_s16( src + 0 );
-  const int16x8_t vsrc1 = vld1q_s16( src + 1 );
-  const int16x8_t vsrc2 = vld1q_s16( src + 2 );
-  const int16x8_t vsrc3 = vld1q_s16( src + 3 );
-  const int16x8_t vsrc4 = vld1q_s16( src + 4 );
-  const int16x8_t vsrc5 = vld1q_s16( src + 5 );
-  const int16x8_t vsrc6 = vld1q_s16( src + 6 );
-  const int16x8_t vsrc7 = vld1q_s16( src + 7 );
+  int32x4_t vsuma = voffset1;
+  int32x4_t vsumb = voffset1;
 
-  int32x4_t vsuma = vmlal_lane_s16( voffset1, vget_low_s16( vsrc0 ), vget_low_s16( ch ), 0 );
-  vsuma           = vmlal_lane_s16( vsuma, vget_low_s16( vsrc1 ), vget_low_s16( ch ), 1 );
-  vsuma           = vmlal_lane_s16( vsuma, vget_low_s16( vsrc2 ), vget_low_s16( ch ), 2 );
-  vsuma           = vmlal_lane_s16( vsuma, vget_low_s16( vsrc3 ), vget_low_s16( ch ), 3 );
-  vsuma           = vmlal_lane_s16( vsuma, vget_low_s16( vsrc4 ), vget_high_s16( ch ), 0 );
-  vsuma           = vmlal_lane_s16( vsuma, vget_low_s16( vsrc5 ), vget_high_s16( ch ), 1 );
-  vsuma           = vmlal_lane_s16( vsuma, vget_low_s16( vsrc6 ), vget_high_s16( ch ), 2 );
-  vsuma           = vmlal_lane_s16( vsuma, vget_low_s16( vsrc7 ), vget_high_s16( ch ), 3 );
-
-  int32x4_t vsumb = vmlal_lane_s16( voffset1, vget_high_s16( vsrc0 ), vget_low_s16( ch ), 0 );
-  vsumb           = vmlal_lane_s16( vsumb, vget_high_s16( vsrc1 ), vget_low_s16( ch ), 1 );
-  vsumb           = vmlal_lane_s16( vsumb, vget_high_s16( vsrc2 ), vget_low_s16( ch ), 2 );
-  vsumb           = vmlal_lane_s16( vsumb, vget_high_s16( vsrc3 ), vget_low_s16( ch ), 3 );
-  vsumb           = vmlal_lane_s16( vsumb, vget_high_s16( vsrc4 ), vget_high_s16( ch ), 0 );
-  vsumb           = vmlal_lane_s16( vsumb, vget_high_s16( vsrc5 ), vget_high_s16( ch ), 1 );
-  vsumb           = vmlal_lane_s16( vsumb, vget_high_s16( vsrc6 ), vget_high_s16( ch ), 2 );
-  vsumb           = vmlal_lane_s16( vsumb, vget_high_s16( vsrc7 ), vget_high_s16( ch ), 3 );
+  tap_lo_neon<0>( vsuma, vsumb, vld1q_s16( src + 0 ), ch );
+  tap_lo_neon<1>( vsuma, vsumb, vld1q_s16( src + 1 ), ch );
+  tap_lo_neon<2>( vsuma, vsumb, vld1q_s16( src + 2 ), ch );
+  tap_lo_neon<3>( vsuma, vsumb, vld1q_s16( src + 3 ), ch );
+  tap_hi_neon<0>( vsuma, vsumb, vld1q_s16( src + 4 ), ch );
+  tap_hi_neon<1>( vsuma, vsumb, vld1q_s16( src + 5 ), ch );
+  tap_hi_neon<2>( vsuma, vsumb, vld1q_s16( src + 6 ), ch );
+  if( NTaps == 8 )
+  {
+    tap_hi_neon<3>( vsuma, vsumb, vld1q_s16( src + 7 ), ch );
+  }
 
   vsuma = vshlq_s32( vsuma, invshift1st );
   vsumb = vshlq_s32( vsumb, invshift1st );
   return vcombine_s16( vqmovn_s32( vsuma ), vqmovn_s32( vsumb ) );
 }
 
-template<bool isLast>
-void simdFilter8xH_N8_neon( const ClpRng& clpRng, Pel const* src, int srcStride, Pel* dst, int dstStride, int width,
-                            int height, TFilterCoeff const* coeffH, TFilterCoeff const* coeffV )
+// The same for symmetric taps (ch[t] == ch[7 - t]): the two samples that share a tap are added in 16 bits first (samples
+// are at most 10 bits, so the sums fit), then four taps are accumulated instead of eight.
+static inline int16x8_t filter_horiz_8x1_sym_neon( Pel const* src, int16x8_t ch, int32x4_t voffset1, int32x4_t invshift1st )
 {
-  CHECKD( width != 8, "Width must be 8" );
-  CHECKD( height < 4, "Height must be >= 4" );
-  CHECKD( height % 4 != 0, "Height must be a multiple of 4" );
+  const int16x8_t pair0 = vaddq_s16( vld1q_s16( src + 0 ), vld1q_s16( src + 7 ) );
+  const int16x8_t pair1 = vaddq_s16( vld1q_s16( src + 1 ), vld1q_s16( src + 6 ) );
+  const int16x8_t pair2 = vaddq_s16( vld1q_s16( src + 2 ), vld1q_s16( src + 5 ) );
+  const int16x8_t pair3 = vaddq_s16( vld1q_s16( src + 3 ), vld1q_s16( src + 4 ) );
+
+  int32x4_t vsuma = voffset1;
+  int32x4_t vsumb = voffset1;
+  tap_lo_neon<0>( vsuma, vsumb, pair0, ch );
+  tap_lo_neon<1>( vsuma, vsumb, pair1, ch );
+  tap_lo_neon<2>( vsuma, vsumb, pair2, ch );
+  tap_lo_neon<3>( vsuma, vsumb, pair3, ch );
+
+  vsuma = vshlq_s32( vsuma, invshift1st );
+  vsumb = vshlq_s32( vsumb, invshift1st );
+  return vcombine_s16( vqmovn_s32( vsuma ), vqmovn_s32( vsumb ) );
+}
+
+// The horizontal stage for taps of kind Kind: all eight, seven with a zero last one, or four symmetric pairs. A zero
+// first tap has been turned into a zero last one by the caller (shift_taps_down_neon, samples one step on).
+template<int Kind>
+static ALWAYS_INLINE int16x8_t filter_horiz_8x1_neon( Pel const* src, int16x8_t ch, int32x4_t voffset1, int32x4_t invshift1st )
+{
+  if( Kind == TAPS_SYMMETRIC )
+  {
+    return filter_horiz_8x1_sym_neon( src, ch, voffset1, invshift1st );
+  }
+  if( Kind == TAPS_LAST_ZERO )
+  {
+    return filter_horiz_8x1_N8_neon<7>( src, ch, voffset1, invshift1st );
+  }
+  return filter_horiz_8x1_N8_neon<8>( src, ch, voffset1, invshift1st );
+}
+
+// The 8-wide 2-D filter for horizontal taps of kind HT and vertical taps of kind VT (TapsKind). HT is never
+// TAPS_FIRST_ZERO: the entry turned it into TAPS_LAST_ZERO on the samples one step on. Every output depends only on
+// its own column's horizontal results, so the 16-wide filter runs this twice.
+template<bool isLast, int HT, int VT>
+static void simdFilter8xH_N8_taps_neon( const ClpRng& clpRng, Pel const* src, int srcStride, Pel* dst, int dstStride,
+                                        int height, int16x8_t ch, int16x8_t cv )
+{
   CHECKD( IF_INTERNAL_PREC - clpRng.bd < 2, "Bit depth headroom must be at least 2" );
 
   OFFSET( src, srcStride, -3, -3 );
@@ -226,34 +253,31 @@ void simdFilter8xH_N8_neon( const ClpRng& clpRng, Pel const* src, int srcStride,
   const int32x4_t voffset2 = vdupq_n_s32( offset2nd );
   const int16x8_t vibdimax = vdupq_n_s16( clpRng.max() );
 
-  int16x8_t ch = vld1q_s16( coeffH );
-  int16x8_t cv = vld1q_s16( coeffV );
-
   int32x4_t invshift1st = vdupq_n_s32( -shift1st );
   int32x4_t invshift2nd = vdupq_n_s32( -shift2nd );
 
   int16x8_t vsrcv[8];
-  vsrcv[0] = filter_horiz_8x1_N8_neon( src, ch, voffset1, invshift1st );
+  vsrcv[0] = filter_horiz_8x1_neon<HT>( src, ch, voffset1, invshift1st );
   src += srcStride;
-  vsrcv[1] = filter_horiz_8x1_N8_neon( src, ch, voffset1, invshift1st );
+  vsrcv[1] = filter_horiz_8x1_neon<HT>( src, ch, voffset1, invshift1st );
   src += srcStride;
-  vsrcv[2] = filter_horiz_8x1_N8_neon( src, ch, voffset1, invshift1st );
+  vsrcv[2] = filter_horiz_8x1_neon<HT>( src, ch, voffset1, invshift1st );
   src += srcStride;
-  vsrcv[3] = filter_horiz_8x1_N8_neon( src, ch, voffset1, invshift1st );
+  vsrcv[3] = filter_horiz_8x1_neon<HT>( src, ch, voffset1, invshift1st );
   src += srcStride;
-  vsrcv[4] = filter_horiz_8x1_N8_neon( src, ch, voffset1, invshift1st );
+  vsrcv[4] = filter_horiz_8x1_neon<HT>( src, ch, voffset1, invshift1st );
   src += srcStride;
-  vsrcv[5] = filter_horiz_8x1_N8_neon( src, ch, voffset1, invshift1st );
+  vsrcv[5] = filter_horiz_8x1_neon<HT>( src, ch, voffset1, invshift1st );
   src += srcStride;
-  vsrcv[6] = filter_horiz_8x1_N8_neon( src, ch, voffset1, invshift1st );
+  vsrcv[6] = filter_horiz_8x1_neon<HT>( src, ch, voffset1, invshift1st );
   src += srcStride;
 
   do
   {
-    vsrcv[7] = filter_horiz_8x1_N8_neon( src, ch, voffset1, invshift1st );
+    vsrcv[7] = filter_horiz_8x1_neon<HT>( src, ch, voffset1, invshift1st );
     src += srcStride;
 
-    int32x4x2_t vsum = filter_vert_8x1_N8_neon( vsrcv, cv, voffset2 );
+    int32x4x2_t vsum = filter_vert_8x1_neon<VT>( vsrcv, cv, voffset2 );
 
     int16x8_t vsum01;
     if( isLast ) // clip
@@ -283,6 +307,59 @@ void simdFilter8xH_N8_neon( const ClpRng& clpRng, Pel const* src, int srcStride,
   } while( --height != 0 );
 }
 
+// Dispatches one 8-wide strip on the taps: the phases of the luma table have at most one zero end tap, or are symmetric.
+// A zero first tap is the zero last tap of the taps moved down one lane (shift_taps_down_neon) on the samples one step on.
+template<bool isLast>
+static void simdFilter8xH_N8_dispatch_neon( const ClpRng& clpRng, Pel const* src, int srcStride, Pel* dst, int dstStride,
+                                            int height, TFilterCoeff const* coeffH, TFilterCoeff const* coeffV )
+{
+  int hk = taps_kind<8>( coeffH );
+  const int vk = taps_kind<8>( coeffV );
+
+  int16x8_t ch = vld1q_s16( coeffH );
+  int16x8_t cv = vld1q_s16( coeffV );
+
+  if( hk == TAPS_FIRST_ZERO )
+  {
+    hk = TAPS_LAST_ZERO;
+    ch = shift_taps_down_neon( ch );
+    src += 1;
+  }
+
+#define VVENC_CASE( HT, VT )                                                                                           \
+  case TAPS_##HT * 4 + TAPS_##VT:                                                                                      \
+    simdFilter8xH_N8_taps_neon<isLast, TAPS_##HT, TAPS_##VT>( clpRng, src, srcStride, dst, dstStride, height, ch, cv ); \
+    break;
+  switch( hk * 4 + vk )
+  {
+    VVENC_CASE( ALL, ALL )
+    VVENC_CASE( ALL, LAST_ZERO )
+    VVENC_CASE( ALL, FIRST_ZERO )
+    VVENC_CASE( ALL, SYMMETRIC )
+    VVENC_CASE( LAST_ZERO, ALL )
+    VVENC_CASE( LAST_ZERO, LAST_ZERO )
+    VVENC_CASE( LAST_ZERO, FIRST_ZERO )
+    VVENC_CASE( LAST_ZERO, SYMMETRIC )
+    VVENC_CASE( SYMMETRIC, ALL )
+    VVENC_CASE( SYMMETRIC, LAST_ZERO )
+    VVENC_CASE( SYMMETRIC, FIRST_ZERO )
+    VVENC_CASE( SYMMETRIC, SYMMETRIC )
+    default: CHECKD( true, "Unexpected taps" );
+  }
+#undef VVENC_CASE
+}
+
+template<bool isLast>
+void simdFilter8xH_N8_neon( const ClpRng& clpRng, Pel const* src, int srcStride, Pel* dst, int dstStride, int width,
+                            int height, TFilterCoeff const* coeffH, TFilterCoeff const* coeffV )
+{
+  CHECKD( width != 8, "Width must be 8" );
+  CHECKD( height < 4, "Height must be >= 4" );
+  CHECKD( height % 4 != 0, "Height must be a multiple of 4" );
+
+  simdFilter8xH_N8_dispatch_neon<isLast>( clpRng, src, srcStride, dst, dstStride, height, coeffH, coeffV );
+}
+
 // The 16-wide filter as two 8-wide strips: each output depends only on its own column's taps, so the strips give the
 // same samples.
 template<bool isLast>
@@ -290,9 +367,11 @@ void simdFilter16xH_N8_neon( const ClpRng& clpRng, Pel const* src, int srcStride
                              int height, TFilterCoeff const* coeffH, TFilterCoeff const* coeffV )
 {
   CHECKD( width != 16, "Width must be 16" );
+  CHECKD( height < 4, "Height must be >= 4" );
+  CHECKD( height % 4 != 0, "Height must be a multiple of 4" );
 
-  simdFilter8xH_N8_neon<isLast>( clpRng, src, srcStride, dst, dstStride, 8, height, coeffH, coeffV );
-  simdFilter8xH_N8_neon<isLast>( clpRng, src + 8, srcStride, dst + 8, dstStride, 8, height, coeffH, coeffV );
+  simdFilter8xH_N8_dispatch_neon<isLast>( clpRng, src, srcStride, dst, dstStride, height, coeffH, coeffV );
+  simdFilter8xH_N8_dispatch_neon<isLast>( clpRng, src + 8, srcStride, dst + 8, dstStride, height, coeffH, coeffV );
 }
 
 // The horizontal stage of the 4-tap filters for 4 outputs, tap by tap: offset + sum of ch[t] * src[x + t] over
