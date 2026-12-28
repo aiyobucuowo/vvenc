@@ -853,6 +853,14 @@ void simdFilterHor_sve( const ClpRng& clpRng, Pel const* src, int srcStride, Pel
     CHECKD( width % 4 != 0 && width != 1, "N6 width must be 1 or multiple of 4! width=" << width );
     CHECKD( coeff[0] != 0 || coeff[7] != 0, "0th and 7th coeff must be zero for 6-tap!" );
 
+    // The symmetric phases take the NEON kernel, which pairs the samples of equal taps and does half the multiplies:
+    // measured faster than the SDOT kernel (the alternative half-sample filter and the 4x4 table's phase 8).
+    if( width % 4 == 0 && width >= 8 && c[1] == c[6] && c[2] == c[5] && c[3] == c[4] )
+    {
+      simdInterpolateSym_neon<3, false, isLast>( src, srcStride, dst, dstStride, width, height, shift, offset, clpRng, vld1_s16( c + 1 ) );
+      return;
+    }
+
     if( width % 4 == 0 )
     {
       src -= 1; // Use 8-tap filter, but offset src by -1 since coeff[0] is always zero.
@@ -870,6 +878,14 @@ void simdFilterHor_sve( const ClpRng& clpRng, Pel const* src, int srcStride, Pel
   if( N == 8 )
   {
     CHECKD( width % 4 != 0 && width != 1, "N8 width must be 1 or multiple of 4! width=" << width );
+
+    // The symmetric half-sample phase takes the NEON kernel, which pairs the samples of equal taps and does half the
+    // multiplies: measured faster than the SDOT kernel (85 vs 95 ns per 16x16 call on a Kunpeng 950).
+    if( width % 4 == 0 && width >= 8 && c[0] == c[7] && c[1] == c[6] && c[2] == c[5] && c[3] == c[4] )
+    {
+      simdInterpolateSym_neon<4, false, isLast>( src, srcStride, dst, dstStride, width, height, shift, offset, clpRng, vld1_s16( c ) );
+      return;
+    }
 
     if( width % 4 == 0 )
     {
